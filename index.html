@@ -1952,6 +1952,7 @@
 
     const CLOUD_VAULT_ENDPOINT = "./vault.php";
     const MOCK_CLOUD_BUCKET_KEY = "mock_encrypted_cloud_bucket_v6";
+    const MOCK_STATS_LEDGER_KEY = "mock_anonymous_cast_stats_v1";
 
     const YOJIJUKUGO_LIST = [
       "一期一会", "花鳥風月", "百花繚乱", "明鏡止水", "風林火山", "天下無双",
@@ -2257,13 +2258,29 @@
       } catch (_) { return null; }
     }
 
-    async function cloudSaveEnvelope(vaultIdHex, envelope) {
+    function buildAnonymousStatsCards(cards) {
+      return (cards || []).slice(0, 150).map(rec => ({
+        storeId: rec.storeId || "gotanda",
+        visitMonth: String(rec.visitDate || getJstDateStr()).slice(0, 7),
+        casts: getNormalizedCardCasts(rec).slice(0, 6).map(it => {
+          const fc = it.cno === "__custom__" ? null : findCast(rec.storeId, it.cno, it.customName, it.dispNo);
+          return {
+            cno: String(it.cno || "__custom__"),
+            dispNo: it.dispNo || (fc ? fc.disp_no : "") || "",
+            name: it.customName || (fc ? fc.name : "") || "",
+            nomType: normalizeNomType(it.nomType)
+          };
+        }).filter(x => x.name)
+      })).filter(x => x.casts.length > 0);
+    }
+
+    async function cloudSaveEnvelope(vaultIdHex, envelope, statsCards) {
       if (vaultSession.backendMode === "detecting") await detectCloudBackend();
       if (vaultSession.backendMode === "live_php_cloud") {
         const r = await fetch(CLOUD_VAULT_ENDPOINT, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ id: vaultIdHex, action: "save", envelope })
+          body: JSON.stringify({ id: vaultIdHex, action: "save", envelope, stats_cards: statsCards || [] })
         });
         if (!r.ok) throw new Error("Save HTTP error");
         return;
@@ -2272,13 +2289,23 @@
         const bucket = JSON.parse(sessionStorage.getItem(MOCK_CLOUD_BUCKET_KEY) || "{}");
         bucket[vaultIdHex] = envelope;
         sessionStorage.setItem(MOCK_CLOUD_BUCKET_KEY, JSON.stringify(bucket));
+
+        const statsLedger = JSON.parse(sessionStorage.getItem(MOCK_STATS_LEDGER_KEY) || "{}");
+        const vKey = vaultIdHex.slice(0, 24);
+        if (Array.isArray(statsCards) && statsCards.length > 0) {
+          statsLedger[vKey] = statsCards;
+        } else {
+          delete statsLedger[vKey];
+        }
+        sessionStorage.setItem(MOCK_STATS_LEDGER_KEY, JSON.stringify(statsLedger));
       } catch (_) {}
     }
 
     async function syncBinderToEncryptedCloud() {
       if (!vaultSession.unlocked || !vaultSession.vaultIdHex) return;
       const envelope = await encryptVaultPayload({ cards: appState.cards }, vaultSession.secretCombo);
-      await cloudSaveEnvelope(vaultSession.vaultIdHex, envelope);
+      const statsCards = buildAnonymousStatsCards(appState.cards);
+      await cloudSaveEnvelope(vaultSession.vaultIdHex, envelope, statsCards);
     }
 
     /* --- Passphrase (四字熟語) & Unlock / Lock --- */
